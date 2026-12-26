@@ -39,6 +39,14 @@ Stripe subscription payments (Checkout Session + webhook) for sellers.
   the limit is enforced against the database-backed premium flag, not the JWT.
 - **Advanced search & sorting** on public listings:
   `?search=`, `?category=`, `?location=`, `?sort=price|name&order=asc|desc`.
+- **AI Seller product search (Phase 10)** — the API exposes a safe,
+  approved-listings-only search used by the Next.js **AI Seller** chat
+  assistant. `POST /assistant/search` takes a structured plan (intent, product
+  concepts + synonyms, category, condition, location, price range, sort),
+  queries **only approved listings from MongoDB**, and returns exact matches,
+  clearly labelled alternatives and real category counts. The Gemini
+  conversation itself runs in the client's server route (`/api/chat`), so no
+  Gemini key lives in this repo.
 - **CORS restricted** to the configured `CLIENT_URL` in production.
 
 ## Technology Stack
@@ -99,6 +107,12 @@ Variable names are unchanged from the previous setup.
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret (`stripe listen --print-secret` locally) |
 | `PORT` | Optional, defaults to `8000` |
 
+> **AI Seller secrets:** `GEMINI_API_KEY`, `GEMINI_MODEL` and
+> `CHATBOT_REQUIRE_AUTH` are **not** configured here. They belong to the Next.js
+> client's server environment (`bechakena-client/.env.local`), because the Gemini
+> call runs in the client's `/api/chat` route. This API only performs the
+> approved-listings search for it.
+
 ## Installation & Run Locally
 
 ```bash
@@ -109,7 +123,7 @@ npm install
 
 # 2. Configure environment
 cp .env.example .env
-#    → fill MONGODB_URI, CLIENT_URL, STRIPE_* keys
+#    → fill MONGODB_URI, CLIENT_URL and STRIPE_*
 
 # 3. Start the API (http://localhost:8000)
 npm run dev        # or: npm start
@@ -121,6 +135,13 @@ Optional — forward Stripe webhooks while testing payments locally:
 
 ```bash
 stripe listen --forward-to localhost:8000/payments/webhook
+```
+
+Run the AI Seller product-search integration tests (real Express app + real
+MongoDB data; no AI provider, key or network quota needed):
+
+```bash
+npm test            # or: npm run test:assistant
 ```
 
 Optional — seed the canonical marketplace categories (dry run by default; never
@@ -141,6 +162,62 @@ node migrate-categories.cjs --apply   # insert missing canonical categories
 | GET | `/menu-items/:id` or `/listings/:id` | Listing details (non-approved only for owner/admin); increments `views` |
 | GET | `/categories` | Category names (browse tabs + dropdowns) |
 | GET | `/listings/:listingId/reviews` | Public reviews + average rating (no private buyer data) |
+| GET | `/assistant/status` | AI Seller product-search health: `{ assistant, available, role }` (no key or model details) |
+| POST | `/assistant/search` | Server-to-server product search used by the Next.js `/api/chat` route: body `{ plan }`, returns approved listings, alternatives and categories |
+
+### AI Seller product search API (`/assistant`)
+
+The Express backend does **not** call Gemini and holds no AI key. It only turns
+a search plan into safe MongoDB queries over **approved listings** (the same
+public visibility rule as `GET /listings`).
+
+`POST /assistant/search` accepts:
+
+```json
+{
+  "plan": {
+    "intent": "search",
+    "concepts": [{ "terms": ["iphone 13", "iphone"] }],
+    "category": "Electronics",
+    "condition": "used",
+    "location": "Dhaka",
+    "minPrice": 0,
+    "maxPrice": 30000,
+    "sort": "relevance",
+    "wantsListings": true
+  }
+}
+```
+
+The plan is never trusted: `normalizePlan` whitelists and clamps every field
+(supported intents: `search`, `category`, `condition`, `pricing`, `faq`,
+`chitchat`; conditions: `new`, `like_new`, `used`, `refurbished`; sorts:
+`relevance`, `price_asc`, `price_desc`, `newest`), resolves category names and
+location aliases (`Chittagong` → `Chattogram`) against the database, escapes
+search terms so regex characters match literally, and limits candidate rows,
+results and alternatives.
+
+- Exact matches (max 6) match every requested filter.
+- When nothing matches exactly, up to 3 **alternatives** are returned, each with
+  a `mismatches[]` list explaining which filter it misses (e.g. "priced at
+  ৳62,000, which is ৳32,000 over your ৳30,000 budget").
+- Up to 4 real categories with active listing counts and browse links are
+  attached (`url: /alllisting?category=...`).
+- FAQ / condition / chitchat plans with `wantsListings: false` query nothing
+  and return empty lists.
+
+Response shape:
+`{ success, assistant, intent, wantsListings, isShoppingQuery, filters, listings[], totalExact, alternatives[], categories[], meta }`.
+Each listing contains only public fields: `id`, `title`, `price`, `condition`,
+`conditionLabel`, `category`, `location`, `image`, `description`, `url`
+(`/alllisting/<id>`). Alternatives also include `mismatches[]`. Seller
+identity, emails and internal moderation fields are never included.
+
+Errors use the standard `{ message, code }` shape: `400 INVALID_PLAN` and
+`429 AI_RATE_LIMITED` (in-memory per-IP limiter, 600 requests/minute per server
+instance). The endpoint is public because it only exposes already-public listing
+data; the chat route that calls it verifies the Better Auth session and rate
+limits each visitor.
 
 ### Authenticated (any role, `Authorization: Bearer <jwt>`)
 | Method | Route | Purpose |
@@ -198,6 +275,20 @@ validators, indexes), `src/models/` (collection shapes, serializers, role
 helpers), `src/middleware/` (JWT/role authorization, centralized errors),
 `src/services/` (Stripe/payment logic), `src/controllers/`, and `src/routes/`.
 All request bodies are validated server-side before touching MongoDB.
+
+**AI Seller product search (Phase 10).** Code lives in `src/assistant/`:
+`assistantConfig.js` (name, result limits, per-IP rate limit, condition labels),
+`productSearch.js` (plan normalization, approved-only MongoDB queries, scoring,
+alternatives, category stats, public serializer), `assistantService.js` (runs
+the search and shapes the response), `assistantController.js` and
+`assistantRoutes.js`. The router is mounted at `/assistant` in `index.js` and
+requires no auth, because it only exposes public approved listing data. The
+Gemini conversation runs in the Next.js client: `bechakena-client/src/app/api/chat/route.js`
+uses `@google/genai`, verifies the Better Auth session, asks Gemini for a
+search plan, calls `POST /assistant/search` on this API server-to-server, and
+writes the grounded reply using `WEBSITE_CONTEXT` + the returned listings.
+Integration tests live in `tests/assistant.integration.mjs` and need only the
+real Express app + MongoDB.
 
 **Advanced search & sorting (API query parameters).**
 `GET /menu-items` and `GET /listings` accept `search` (matches title or

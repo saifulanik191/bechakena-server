@@ -15,6 +15,7 @@ import reviewRoutes from "./src/routes/reviewRoutes.js";
 import { adminRouter, sellerRouter } from "./src/routes/adminRoutes.js";
 import buyerRoutes from "./src/routes/buyerRoutes.js";
 import wishlistRoutes from "./src/routes/wishlistRoutes.js";
+import assistantRoutes from "./src/assistant/assistantRoutes.js";
 
 const app = express();
 
@@ -80,6 +81,11 @@ app.use("/wishlist", wishlistRoutes);
 app.use("/seller", sellerRouter);
 app.use("/admin", adminRouter);
 app.use("/admin", createAdminListingRouter());
+
+// AI Seller product search (Phase 10). The Gemini conversation itself runs
+// server-side in the Next.js `/api/chat` route; this module only searches
+// approved MongoDB listings for it.
+app.use("/assistant", assistantRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

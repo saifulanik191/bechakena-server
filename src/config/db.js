@@ -169,3 +169,12 @@ export async function connectToMongoDB() {
 
   return readyPromise;
 }
+
+// Closes the shared client (used by tests and graceful shutdown). The dev
+// server never calls this, so its long-lived connection stays open.
+export async function closeMongoDB() {
+  await client.close();
+  connected = false;
+  db = null;
+  readyPromise = null;
+}
