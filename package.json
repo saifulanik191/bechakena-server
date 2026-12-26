@@ -13,7 +13,6 @@
   "author": "",
   "license": "ISC",
   "type": "module",
-  "description": "BechaKena.com marketplace REST API — listings, orders, seller applications, subscriptions and admin tools.",
   "dependencies": {
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
