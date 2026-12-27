@@ -37,8 +37,19 @@ Stripe subscription payments (Checkout Session + webhook) for sellers.
   Transaction records are **immutable** (read-only for admins).
 - **Free plan limit** — free-plan sellers may publish at most 3 active listings;
   the limit is enforced against the database-backed premium flag, not the JWT.
-- **Advanced search & sorting** on public listings:
-  `?search=`, `?category=`, `?location=`, `?sort=price|name&order=asc|desc`.
+- **Advanced search & sorting (Phase 11)** on public listings:
+  `GET /listings/search` (and `/menu-items/search`) supports `search` (title +
+  description), `category`, `condition`, `location`, `minPrice`/`maxPrice`,
+  backend sorting (`price_asc`, `price_desc`, `popular`/`views`, `newest`,
+  `name_asc`) and page/limit pagination with facets. Legacy
+  `GET /listings` / `GET /menu-items` still return an array unless `page`/`limit`
+  are supplied.
+- **Seller & admin analytics (Phase 11)** — MongoDB aggregation pipelines
+  (`$match`, `$group`, `$project`, `$lookup`, `$sort`) power
+  `GET /seller/analytics` (seller listings, orders, revenue, 12-month revenue
+  trends, listing status distribution, top listings) and `GET /admin/analytics`
+  (platform revenue, monthly order trends, popular categories, listing
+  distribution, pending seller applications and seller approval trends).
 - **AI Seller product search (Phase 10)** — the API exposes a safe,
   approved-listings-only search used by the Next.js **AI Seller** chat
   assistant. `POST /assistant/search` takes a structured plan (intent, product
@@ -240,6 +251,7 @@ limits each visitor.
 | GET | `/orders/vendor/:email` | Orders for own listings (owner/admin only) |
 | PUT | `/orders/:id` | Accept/reject a pending order (once) |
 | GET | `/payments/subscription-status` | Own plan status |
+| GET | `/seller/analytics` | Backend-aggregated seller overview, revenue trends, listing/order statuses & top listings |
 | POST | `/payments/verify` | Verify own checkout session (server-side) |
 | POST | `/payments/cancel-subscription` | Cancel own subscription |
 
@@ -252,7 +264,8 @@ limits each visitor.
 ### Admin only
 | Method | Route | Purpose |
 | --- | --- | --- |
-| GET | `/admin/stats` | Dashboard counters |
+| GET | `/admin/stats` | Dashboard counters + latest analytics summary |
+| GET | `/admin/analytics` | Platform revenue, monthly order trends, popular categories, listing distribution, pending applications & seller approval trends |
 | GET | `/admin/users` | `?search&role&sellerStatus` user list |
 | PATCH | `/admin/users/:id/seller-status` | Approve / reject a seller application |
 | GET | `/admin/seller-applications` | `?status` seller application queue |
@@ -291,11 +304,33 @@ Integration tests live in `tests/assistant.integration.mjs` and need only the
 real Express app + MongoDB.
 
 **Advanced search & sorting (API query parameters).**
-`GET /menu-items` and `GET /listings` accept `search` (matches title or
-description with an escaped, case-insensitive regex), `category` (name or id),
-`location`, `condition`, `sellerId`, `featured`, `minPrice`/`maxPrice`, and
-`sort=price|name|title|newest` with `order=asc|desc`. The Browse Listings page
-continues to send its existing query strings.
+`GET /listings/search` (also `/menu-items/search`) returns
+`{ success, items, pagination: { page, limit, total, totalPages, hasNextPage, hasPrevPage }, filters, facets }`.
+It accepts `search` (escaped case-insensitive regex over title and description),
+`category` (name or id, `categoryId` also supported), `location`, `condition`,
+`sellerId`, `featured`, `minPrice`/`maxPrice` and `sort=newest|price_asc|price_desc|popular|views|name_asc|name_desc`
+(hyphenated aliases like `price-desc` and legacy `sort=price|name&order=asc|desc`
+remain supported). `page` defaults to 1 and `limit` defaults to 12 (max 48).
+Invalid filters, price ranges, sorts, page or limit return `400`.
+
+Legacy `GET /menu-items` and `GET /listings` still return a plain array for
+existing callers. They accept the same filters and sort values, and return the
+paginated envelope when `page` or `limit` is present. Category/location facets
+are aggregated from publicly visible listings, and the Browse Listings page
+renders only the backend page slice.
+
+**Analytics aggregation pipelines (Phase 11).**
+`src/services/analyticsService.js` computes every chart dataset in MongoDB:
+seller analytics joins listings to orders through `$lookup` for top-listing
+revenue, groups listing/order status counts and buckets revenue by month; admin
+analytics groups platform order/revenue totals, monthly order trends, listing
+status distribution, pending seller applications and seller application/approval
+trends, and joins listings to the `categories` collection with `$lookup` for
+popular categories. The 12-month buckets are zero-filled server-side so charts
+receive complete, backend-generated series from `/seller/analytics` and
+`/admin/analytics` (also embedded in `/admin/stats`).
+Integration tests live in `tests/phase11.integration.mjs`:
+`npm test` runs both Phase 10 and Phase 11 suites.
 
 **JWT / token verification middleware flow.**
 1. Client sends `Authorization: Bearer <jwt>` (obtained from Better Auth).

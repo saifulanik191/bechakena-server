@@ -8,6 +8,7 @@ import {
   getListingById,
   getPublicListings,
   getSellerListings,
+  searchPublicListings,
   updateListing,
 } from "../controllers/listingController.js";
 import {
@@ -23,6 +24,7 @@ export function createListingRouter() {
   const router = Router();
 
   router.get("/", asyncHandler(getPublicListings));
+  router.get("/search", asyncHandler(searchPublicListings));
   router.post("/", verifyRole("seller"), asyncHandler(createListing));
   router.get("/vendor/:email", verifyRole("seller", "admin"), asyncHandler(getSellerListings));
 

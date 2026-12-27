@@ -75,6 +75,18 @@ async function ensureIndexes() {
     collections
       .listings()
       .createIndex({ isFeatured: -1, createdAt: -1 }, { name: "listings_featured" }),
+    collections
+      .listings()
+      .createIndex(
+        { status: 1, price: 1 },
+        { name: "listings_public_price" },
+      ),
+    collections
+      .listings()
+      .createIndex(
+        { status: 1, views: -1, createdAt: -1 },
+        { name: "listings_public_popularity" },
+      ),
 
     collections
       .orders()

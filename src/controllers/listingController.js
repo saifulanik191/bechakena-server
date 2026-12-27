@@ -16,6 +16,7 @@ import {
   cleanString,
   escapeRegex,
   normalizeStringArray,
+  parsePositiveInt,
   parsePrice,
   toObjectId,
 } from "../utils/helpers.js";
@@ -156,8 +157,67 @@ export const createListing = async (req, res) => {
   });
 };
 
-// ---------- GET /menu-items and GET /listings (public) ----------
-export const getPublicListings = async (req, res) => {
+// ---------- Phase 11: public search / filter / sort / pagination ----------
+const PUBLIC_LISTING_FILTER = { status: { $in: ["approved", null, ""] } };
+
+const SORT_DEFINITIONS = {
+  newest: { name: "newest", spec: { createdAt: -1, _id: -1 } },
+  oldest: { name: "oldest", spec: { createdAt: 1, _id: 1 } },
+  price_asc: { name: "price_asc", spec: { price: 1, createdAt: -1, _id: -1 } },
+  "price-asc": { name: "price_asc", spec: { price: 1, createdAt: -1, _id: -1 } },
+  price_ascending: { name: "price_asc", spec: { price: 1, createdAt: -1, _id: -1 } },
+  price_desc: { name: "price_desc", spec: { price: -1, createdAt: -1, _id: -1 } },
+  "price-desc": { name: "price_desc", spec: { price: -1, createdAt: -1, _id: -1 } },
+  price_descending: { name: "price_desc", spec: { price: -1, createdAt: -1, _id: -1 } },
+  popular: { name: "popular", spec: { views: -1, createdAt: -1, _id: -1 } },
+  popularity: { name: "popular", spec: { views: -1, createdAt: -1, _id: -1 } },
+  views: { name: "popular", spec: { views: -1, createdAt: -1, _id: -1 } },
+  "most-viewed": { name: "popular", spec: { views: -1, createdAt: -1, _id: -1 } },
+  name_asc: { name: "name_asc", spec: { title: 1, _id: 1 } },
+  "name-asc": { name: "name_asc", spec: { title: 1, _id: 1 } },
+  name_desc: { name: "name_desc", spec: { title: -1, _id: -1 } },
+  "name-desc": { name: "name_desc", spec: { title: -1, _id: -1 } },
+};
+
+const resolvePublicSort = (sort, order, { strict = false } = {}) => {
+  const raw =
+    typeof sort === "string" ? sort.trim().toLowerCase() : "";
+  const direction = String(order || "").toLowerCase() === "desc" ? -1 : 1;
+
+  if (!raw) return SORT_DEFINITIONS.newest;
+
+  // Legacy sort=price|name&order=asc|desc API
+  if (raw === "price") {
+    return direction === -1
+      ? SORT_DEFINITIONS.price_desc
+      : SORT_DEFINITIONS.price_asc;
+  }
+  if (raw === "name" || raw === "title") {
+    return direction === -1
+      ? SORT_DEFINITIONS.name_desc
+      : SORT_DEFINITIONS.name_asc;
+  }
+  if (raw === "createdat") {
+    return direction === 1
+      ? SORT_DEFINITIONS.oldest
+      : SORT_DEFINITIONS.newest;
+  }
+  if (raw === "createdat_desc") return SORT_DEFINITIONS.newest;
+
+  const definition = SORT_DEFINITIONS[raw];
+  if (definition) return definition;
+
+  if (strict) {
+    throw new ApiError(
+      400,
+      "Invalid sort option. Use newest, price_asc, price_desc, popular or name_asc.",
+    );
+  }
+  return SORT_DEFINITIONS.newest;
+};
+
+// Builds the Mongo filter/sort shared by GET /listings and GET /listings/search.
+const buildPublicListingQuery = (query = {}, { strictSort = false } = {}) => {
   const {
     search,
     category,
@@ -170,14 +230,17 @@ export const getPublicListings = async (req, res) => {
     order,
     minPrice,
     maxPrice,
-  } = req.query;
+  } = query;
 
-  const andConditions = [{ status: { $in: ["approved", null, ""] } }];
+  const andConditions = [{ ...PUBLIC_LISTING_FILTER }];
+  const cleanSearch = typeof search === "string" ? search.trim() : "";
+  const cleanCategory = typeof category === "string" ? category.trim() : "";
+  const cleanLocation = typeof location === "string" ? location.trim() : "";
 
-  if (category || categoryId) {
-    const categoryOid = toObjectId(categoryId) || toObjectId(category);
-    const rawName = category || categoryId;
-    const rx = { $regex: escapeRegex(String(rawName)), $options: "i" };
+  const rawCategory = cleanCategory || categoryId;
+  if (rawCategory && cleanCategory.toLowerCase() !== "all") {
+    const categoryOid = toObjectId(categoryId) || toObjectId(cleanCategory);
+    const rx = { $regex: escapeRegex(String(rawCategory)), $options: "i" };
     andConditions.push(
       categoryOid
         ? { $or: [{ categoryId: categoryOid }, { categoryName: rx }] }
@@ -185,15 +248,17 @@ export const getPublicListings = async (req, res) => {
     );
   }
 
-  if (location) {
+  if (cleanLocation) {
     andConditions.push({
-      location: { $regex: escapeRegex(String(location)), $options: "i" },
+      location: { $regex: escapeRegex(cleanLocation), $options: "i" },
     });
   }
 
+  let parsedCondition = "";
   if (condition) {
     const parsed = parseCondition(condition, { fallback: null });
     if (!parsed) throw new ApiError(400, "Invalid condition filter.");
+    parsedCondition = parsed;
     andConditions.push({ condition: parsed });
   }
 
@@ -205,25 +270,30 @@ export const getPublicListings = async (req, res) => {
 
   if (featured === "true") andConditions.push({ isFeatured: true });
 
-  if (minPrice !== undefined || maxPrice !== undefined) {
+  let min = null;
+  let max = null;
+  if (minPrice !== undefined && minPrice !== "") {
+    const n = Number(minPrice);
+    if (!Number.isFinite(n) || n < 0) throw new ApiError(400, "Invalid minPrice.");
+    min = n;
+  }
+  if (maxPrice !== undefined && maxPrice !== "") {
+    const n = Number(maxPrice);
+    if (!Number.isFinite(n) || n < 0) throw new ApiError(400, "Invalid maxPrice.");
+    max = n;
+  }
+  if (min !== null && max !== null && min > max) {
+    throw new ApiError(400, "minPrice cannot be greater than maxPrice.");
+  }
+  if (min !== null || max !== null) {
     const range = {};
-    if (minPrice !== undefined && minPrice !== "") {
-      const n = Number(minPrice);
-      if (!Number.isFinite(n) || n < 0)
-        throw new ApiError(400, "Invalid minPrice.");
-      range.$gte = n;
-    }
-    if (maxPrice !== undefined && maxPrice !== "") {
-      const n = Number(maxPrice);
-      if (!Number.isFinite(n) || n < 0)
-        throw new ApiError(400, "Invalid maxPrice.");
-      range.$lte = n;
-    }
+    if (min !== null) range.$gte = min;
+    if (max !== null) range.$lte = max;
     andConditions.push({ price: range });
   }
 
-  if (search) {
-    const rx = { $regex: escapeRegex(String(search)), $options: "i" };
+  if (cleanSearch) {
+    const rx = { $regex: escapeRegex(cleanSearch), $options: "i" };
     andConditions.push({
       $or: [{ title: rx }, { name: rx }, { description: rx }],
     });
@@ -231,15 +301,151 @@ export const getPublicListings = async (req, res) => {
 
   const filter =
     andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
+  const sortDefinition = resolvePublicSort(sort, order, { strict: strictSort });
 
-  const direction = order === "desc" ? -1 : 1;
-  let sortSpec = { createdAt: -1 };
-  if (sort === "price") sortSpec = { price: direction };
-  else if (sort === "name" || sort === "title") sortSpec = { title: direction };
-  else if (sort === "createdAt" || sort === "newest") {
-    sortSpec = { createdAt: direction };
+  return {
+    filter,
+    sortSpec: sortDefinition.spec,
+    sortName: sortDefinition.name,
+    filters: {
+      search: cleanSearch,
+      category: cleanCategory,
+      location: cleanLocation,
+      condition: parsedCondition,
+      minPrice: min,
+      maxPrice: max,
+      sort: sortDefinition.name,
+    },
+  };
+};
+
+// Shared paginated search used by GET /listings/search and (when page/limit
+// are supplied) by the legacy GET /listings route.
+export const searchPublicListingsData = async (
+  query = {},
+  { strictSort = false } = {},
+) => {
+  const { filter, sortSpec, sortName, filters } = buildPublicListingQuery(
+    query,
+    { strictSort },
+  );
+
+  const page = parsePositiveInt(query.page, {
+    min: 1,
+    max: 1_000_000,
+    fallback: 1,
+  });
+  if (page === null) {
+    throw new ApiError(400, "page must be a positive integer.");
   }
 
+  const limit = parsePositiveInt(query.limit, {
+    min: 1,
+    max: 48,
+    fallback: 12,
+  });
+  if (limit === null) {
+    throw new ApiError(400, "limit must be an integer between 1 and 48.");
+  }
+
+  const skip = (page - 1) * limit;
+
+  const [total, items, categoryRows, locationRows] = await Promise.all([
+    collections.listings().countDocuments(filter),
+    collections
+      .listings()
+      .find(filter)
+      .sort(sortSpec)
+      .skip(skip)
+      .limit(limit)
+      .toArray(),
+    collections
+      .listings()
+      .aggregate([
+        { $match: { ...PUBLIC_LISTING_FILTER } },
+        {
+          $group: {
+            _id: {
+              $ifNull: ["$categoryName", { $ifNull: ["$category", "Uncategorized"] }],
+            },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { count: -1, _id: 1 } },
+        { $project: { _id: 0, name: "$_id", count: 1 } },
+      ])
+      .toArray(),
+    collections
+      .listings()
+      .aggregate([
+        {
+          $match: {
+            ...PUBLIC_LISTING_FILTER,
+            location: { $type: "string", $ne: "" },
+          },
+        },
+        { $group: { _id: "$location", count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
+        { $project: { _id: 0, name: "$_id", count: 1 } },
+      ])
+      .toArray(),
+  ]);
+
+  const totalPages = Math.ceil(total / limit);
+  const pagination = {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasNextPage: page < totalPages,
+    hasPrevPage: page > 1 && total > 0,
+  };
+
+  return {
+    success: true,
+    items: items.map(serializeListing),
+    pagination,
+    // Top-level aliases keep the response easy to consume for new clients.
+    page,
+    limit,
+    total,
+    totalPages,
+    sort: sortName,
+    filters,
+    facets: {
+      categories: categoryRows.map((row) => row.name).filter(Boolean),
+      locations: locationRows.map((row) => row.name).filter(Boolean),
+      categoryCounts: categoryRows,
+      locationCounts: locationRows,
+      conditions: LISTING_CONDITIONS,
+    },
+  };
+};
+
+// ---------- GET /menu-items/search and /listings/search (public) ----------
+export const searchPublicListings = async (req, res) => {
+  const result = await searchPublicListingsData(req.query, {
+    strictSort: true,
+  });
+  res.send(result);
+};
+
+// ---------- GET /menu-items and GET /listings (public) ----------
+export const getPublicListings = async (req, res) => {
+  const paginationRequested =
+    req.query.page !== undefined || req.query.limit !== undefined;
+
+  if (paginationRequested) {
+    const result = await searchPublicListingsData(req.query, {
+      strictSort: false,
+    });
+    res.send(result);
+    return;
+  }
+
+  const { filter, sortSpec } = buildPublicListingQuery(req.query, {
+    strictSort: false,
+  });
   const items = await collections
     .listings()
     .find(filter)

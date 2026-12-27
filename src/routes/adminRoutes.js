@@ -35,15 +35,20 @@ import {
   applySeller,
   getMySellerApplication,
 } from "../controllers/sellerController.js";
-import { verifyAdmin, verifyToken } from "../middleware/auth.js";
+import {
+  getAdminAnalytics,
+  getSellerAnalytics,
+} from "../controllers/analyticsController.js";
+import { verifyAdmin, verifyRole, verifyToken } from "../middleware/auth.js";
 import { asyncHandler } from "../middleware/error.js";
 
 // /admin router: every route is admin-only.
 export const adminRouter = Router();
 adminRouter.use(verifyAdmin);
 
-// Overview
+// Overview + Phase 11 aggregation analytics
 adminRouter.get("/stats", asyncHandler(getAdminStats));
+adminRouter.get("/analytics", asyncHandler(getAdminAnalytics));
 
 // Manage users
 adminRouter.get("/users", asyncHandler(getUsers));
@@ -87,3 +92,13 @@ adminRouter.delete("/reviews/:id", asyncHandler(adminDeleteReview));
 export const sellerRouter = Router();
 sellerRouter.get("/application", verifyToken, asyncHandler(getMySellerApplication));
 sellerRouter.post("/apply", verifyToken, asyncHandler(applySeller));
+sellerRouter.get(
+  "/analytics",
+  verifyRole("seller"),
+  asyncHandler(getSellerAnalytics),
+);
+sellerRouter.get(
+  "/stats",
+  verifyRole("seller"),
+  asyncHandler(getSellerAnalytics),
+);

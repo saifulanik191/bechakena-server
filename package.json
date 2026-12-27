@@ -6,8 +6,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node index.js",
-    "test": "node --test tests/assistant.integration.mjs",
-    "test:assistant": "node --test tests/assistant.integration.mjs"
+    "test": "node --test tests/assistant.integration.mjs tests/phase11.integration.mjs",
+    "test:assistant": "node --test tests/assistant.integration.mjs",
+    "test:phase11": "node --test tests/phase11.integration.mjs"
   },
   "keywords": [],
   "author": "",

@@ -14,6 +14,7 @@ import { serializeOrder } from "../models/orders.js";
 import { serializeListing } from "../models/listings.js";
 import { cleanString, escapeRegex, toObjectId } from "../utils/helpers.js";
 import { APPLICATION_STATUSES } from "../models/schemas.js";
+import { getAdminAnalyticsData } from "../services/analyticsService.js";
 
 const SELLER_ROLES = ["seller", "vendor"];
 const MONTH_LABELS = [
@@ -1087,6 +1088,9 @@ export const getAdminStats = async (req, res) => {
 
   const payments = paymentAgg[0] || { succeeded: 0, volume: 0 };
   const revenue = revenueAgg[0] || { total: 0, count: 0 };
+  // Phase 11 analytics are computed with dedicated MongoDB aggregation
+  // pipelines and also exposed at GET /admin/analytics.
+  const analytics = await getAdminAnalyticsData();
 
   res.send({
     totalUsers,
@@ -1125,5 +1129,13 @@ export const getAdminStats = async (req, res) => {
       count: row.count,
     })),
     monthlyTrends,
+    // Phase 11 backend aggregation analytics
+    popularCategories: analytics.popularCategories,
+    listingDistribution: analytics.listingDistribution,
+    monthlyOrderTrends: analytics.monthlyOrderTrends,
+    sellerApprovalTrends: analytics.sellerApprovalTrends,
+    pendingSellerApplications: analytics.pendingSellerApplications,
+    platformRevenue: analytics.summary.revenue,
+    averageOrderValue: analytics.summary.averageOrderValue,
   });
 };
